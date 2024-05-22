@@ -1,0 +1,29 @@
+services:
+  redis:
+    image: redis:7
+    container_name: mail-service-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: mail-service-mailpit
+    ports:
+      - "1025:1025"  # SMTP
+      - "8025:8025"  # UI / REST API
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+
+  # Optional: Redis Insight for live queue observation during the benchmark.
+  redisinsight:
+    image: redis/redisinsight:2.68
+    container_name: mail-service-redisinsight
+    profiles: ["insight"]
+    ports:
+      - "5540:5540"

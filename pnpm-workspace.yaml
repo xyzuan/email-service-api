@@ -1,0 +1,8 @@
+# pnpm 11 reads settings from here, not package.json/.npmrc (except auth).
+# Disable the deps-before-run precheck so `pnpm test`/`pnpm run` don't fail
+# on benign "ignored build scripts" warnings for esbuild / msgpackr-extract
+# (their binaries ship prebuilt; the postinstall is non-essential).
+verifyDepsBeforeRun: false
+onlyBuiltDependencies:
+  - esbuild
+  - msgpackr-extract

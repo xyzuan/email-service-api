@@ -1,0 +1,38 @@
+{
+  "name": "mail-queue-service",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "BullMQ-backed async mail delivery service with retry, DLQ, and a 200 req/s / 30s benchmark harness.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/app.js",
+    "worker": "node dist/worker-entry.js",
+    "test": "vitest run",
+    "test:integration": "vitest run -c vitest.integration.config.ts",
+    "test:all": "vitest run && vitest run -c vitest.integration.config.ts",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down -v",
+    "dlq:replay": "node dist/admin/replay-dlq.js",
+    "drain:check": "node dist/admin/drain-check.js",
+    "peak:monitor": "node dist/admin/peak-monitor.js",
+    "mailpit:count": "node dist/admin/mailpit-count.js",
+    "benchmark": "bash scripts/run-benchmark.sh"
+  },
+  "dependencies": {
+    "bullmq": "^5.52.0",
+    "dotenv": "^16.4.5",
+    "fastify": "^5.2.0",
+    "ioredis": "^5.4.2",
+    "nodemailer": "^6.9.16"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/nodemailer": "^6.4.17",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

@@ -40,7 +40,7 @@ The "why" is a demo/recording that shows a *legacy sync* endpoint being refactor
 - Redis, Mailpit, and (optional) Redis Insight via `docker compose up -d`.
 - k6 v2.4.0 is installed locally at `~/.local/bin/k6` (native Linux amd64 binary, on PATH). The benchmark runs `k6 run k6/loadtest.js` directly.
 - BullMQ has no built-in dead-letter queue; DLQ is a second queue fed by the worker's `failed` event when a job exhausts its attempts. Recovery is a manual/CLI/admin replay that moves DLQ jobs back to the main queue.
-- With a 20% per-attempt failure rate and 3 attempts, the probability a job exhausts all 3 is `0.2³ = 0.008` → ~0.8% of 6,000 ≈ **~48 jobs are expected to hit the DLQ**. The drain/verify flow MUST replay the DLQ (possibly more than once) before the 15s budget is spent, or 100% delivery is impossible. This is the load-bearing design constraint.
+- With a 20% per-attempt failure rate and 3 attempts, the probability a job exhausts all attempts is `0.2² = 0.04` → ~4% of 6,000 ≈ **~240 jobs are expected to hit the DLQ**. (BullMQ's `attempts: N` yields `N-1` actual tries for N≥2 — verified empirically: `attempts: 3` → 2 actual tries. To get 3 actual tries / `0.2³` ≈ 48 jobs, set `RETRY_ATTEMPTS=4`.) The drain/verify flow MUST replay the DLQ (possibly more than once) before the 15s budget is spent, or 100% delivery is impossible. This is the load-bearing design constraint.
 
 ## Approaches Considered
 
@@ -90,7 +90,7 @@ Two BullMQ queues on the same Redis connection:
 - **Peak-depth monitor** (`src/admin/peak-monitor.ts`, CLI `pnpm peak:monitor`): a background process started by `run-benchmark.sh` alongside the k6 run. Polls `/api/admin/queue-stats` every ~200ms for `mail-send` (wait+active+delayed), tracks the running max, and on shutdown asserts max ≤ `MAX_QUEUE_DEPTH` (default 1000), exiting non-zero on violation. This makes "peak depth ≤ 1,000" one of the four enforced checks rather than eyeballed; it writes the sampled max to a file the orchestrator reads.
 
 ### Verification flow (the crux of 100% delivery)
-Because ~48 jobs land in the DLQ, the post-traffic flow must replay the DLQ and re-drain, possibly more than once, within the 15s budget. A single orchestrator (`scripts/run-benchmark.sh` or `pnpm verify`) does, after k6 traffic ends:
+Because ~240 jobs land in the DLQ (see Constraints), the post-traffic flow must replay the DLQ and re-drain, possibly more than once, within the 15s budget. A single orchestrator (`scripts/run-benchmark.sh` or `pnpm verify`) does, after k6 traffic ends:
 
 1. Loop up to N rounds (budget-aware):
    - `pnpm dlq:replay` (move DLQ → mail-send)
@@ -99,7 +99,7 @@ Because ~48 jobs land in the DLQ, the post-traffic flow must replay the DLQ and 
 2. Assert total elapsed since traffic stopped ≤ 15s.
 3. Query Mailpit `GET /api/v1/messages` (count) → assert == 6000.
 
-Worst-case timing with `RETRY_MODE=fixed`, `RETRY_DELAY_MS=200`, 3 attempts: a replayed job's 3 attempts span ~400ms (attempt + 200ms + attempt + 200ms + attempt). ~48 jobs in a batch process concurrently (concurrency 25) → one replay round ≈ <1s of processing plus backoff. Two rounds (for the ~0.38 expected stragglers after the first replay) fit comfortably in 15s. **`RETRY_MODE=fixed` is the recommended default**; `exponential` is the alternative to test (delays 200/400/800 = 1.4s for 3 attempts — still fits, but fixed is the safer default for the budget).
+Worst-case timing with `RETRY_MODE=fixed`, `RETRY_DELAY_MS=200`, 3 attempts (2 actual tries): a replayed job's 2 attempts span ~200ms (attempt + 200ms backoff + attempt). ~240 jobs processed concurrently (concurrency 25) → ~10 waves × ~400ms ≈ 4s for the first replay round; the ~10 stragglers (4% of 240) drain in the next round (<1s). Total well within 15s. **`RETRY_MODE=fixed` is the recommended default**; `exponential` is the alternative to test (delays 200/400 = 600ms for 2 tries — still fits, but fixed is the safer default for the budget).
 
 ### Concurrency / queue depth reasoning
 - Arrival 200/s. Per-attempt success 80%, so expected attempts per delivered job ≈ 1.25, capped at 3 → ~7,500 total SMTP attempts for 6,000 jobs.

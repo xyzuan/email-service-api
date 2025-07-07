@@ -32,7 +32,7 @@ export interface MailWorker {
  * metadata) and then removed from mail-send, freeing its jobId so a later
  * DLQ replay can re-add it (BullMQ's jobId dedup otherwise blocks re-add).
  */
-export function createMailWorker(opts: CreateMailerOpts = {}): MailWorker {
+export function createMailWorker(opts: CreateWorkerOpts = {}): MailWorker {
   const mailer = opts.mailer ?? getDefaultMailer();
   const concurrency = opts.concurrency ?? config.workerConcurrency;
 

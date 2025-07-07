@@ -2,13 +2,12 @@ import type { FastifyPluginAsync } from 'fastify';
 import { mailSendQueue, mailDlqQueue } from '../queue/mail.queue.js';
 import { replayDlq } from '../admin/replay-dlq.js';
 
-async function statsFor(queue: { getJobCounts: (...s: string[]) => Promise<Record<string, number>> }) {
-  return queue.getJobCounts('wait', 'active', 'delayed', 'failed');
-}
-
 const adminRoute: FastifyPluginAsync = async (app) => {
   app.get('/api/admin/queue-stats', async (_req, reply) => {
-    const [mailSend, dlq] = await Promise.all([statsFor(mailSendQueue), statsFor(mailDlqQueue)]);
+    const [mailSend, dlq] = await Promise.all([
+      mailSendQueue.getJobCounts('wait', 'active', 'delayed', 'failed'),
+      mailDlqQueue.getJobCounts('wait', 'active', 'delayed', 'failed'),
+    ]);
     return reply.send({ mailSend, dlq });
   });
 

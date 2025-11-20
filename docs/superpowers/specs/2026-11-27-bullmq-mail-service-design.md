@@ -68,9 +68,9 @@ Cleaner separation, but the local benchmark then needs to start two processes an
 - `GET /api/admin/queue-stats` — returns wait/active/delayed/failed counts for both queues (for live observation + the drain check).
 
 ### Mail transport & failure injection (`src/mail/mailer.ts`)
-- nodemailer SMTP transport pointed at Mailpit (`SMTP_HOST:SMTP_PORT`).
+- Pooled nodemailer SMTP transport (`pool: true`, `maxConnections: WORKER_CONCURRENCY`) pointed at Mailpit (`SMTP_HOST:SMTP_PORT`). Pooled throughput (~540 msg/s locally) gives 2.4× headroom over the ~250/s needed (200/s arrival + 20% retries); no-pool (~227 msg/s) was too close and grew a DLQ backlog that blew the 15s drain budget. The pool buffers messages, so the mailer's `close()` drains the pool (poll `pendingCount() === 0` up to 10s) before `close()` fails remaining queued messages — otherwise shutdown loses buffered messages.
 - `send(payload)`: on **each** call, roll `Math.random() < config.smtpFailRate`. If triggered, throw `TransientSmtpError` ("421 Temporary SMTP failure") **before** any socket work, so retries see independent failures (no modulo pattern). Otherwise send to Mailpit.
-- The roll is per-attempt, so a job that retries gets independent 20% shots across attempts — that's what makes ~48 jobs exhaust 3 attempts.
+- The roll is per-attempt, so a job that retries gets independent 20% shots across attempts — that's what makes ~240 jobs exhaust (BullMQ `attempts: 3` → 2 actual tries, 0.2² = 4%).
 
 ### Queue topology (`src/queue/mail.queue.ts`)
 Two BullMQ queues on the same Redis connection:

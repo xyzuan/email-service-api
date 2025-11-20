@@ -28,9 +28,9 @@ export const options = {
     : {
         benchmark: {
           executor: 'constant-arrival-rate',
-          rate: 200,
+          rate: Number(__ENV.RATE) || 200,
           timeUnit: '1s',
-          duration: '30s',
+          duration: __ENV.DURATION || '30s',
           preAllocatedVUs: 250,
           maxVUs: 500,
         },

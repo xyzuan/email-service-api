@@ -39,6 +39,13 @@ export function createMailer(opts: CreateMailerOpts = {}): Mailer {
   const failRate = opts.failRate ?? config.smtpFailRate;
   const maxConnections = opts.maxConnections ?? Math.max(4, config.workerConcurrency);
 
+  // Pooled SMTP transport (pool:true) — pipelines many concurrent SMTP
+  // commands over `maxConnections` connections. Mailpit handles pooled
+  // ~2.4x faster than no-pool (541 vs 227 msg/s locally), giving headroom for
+  // the ~250/s needed (200/s arrival + 20% retries). Pool:true buffers
+  // messages and resolves sendMail before delivery, so close() MUST drain
+  // the pool (wait pendingCount()==0) before failing remaining queued
+  // messages — see close() below.
   const transporter = nodemailer.createTransport({
     pool: true,
     host,
@@ -47,6 +54,7 @@ export function createMailer(opts: CreateMailerOpts = {}): Mailer {
     ignoreTLS: true,
     tls: { rejectUnauthorized: false },
     maxConnections,
+    maxMessages: Infinity,
     connectionTimeout: 5000,
     greetingTimeout: 5000,
     socketTimeout: 10000,
@@ -64,6 +72,15 @@ export function createMailer(opts: CreateMailerOpts = {}): Mailer {
       });
     },
     async close(): Promise<void> {
+      // Drain the pool: wait for in-flight + queued messages to finish so no
+      // buffered message is lost on close. Per nodemailer docs, isIdle() is
+      // already true while a message is still being sent, so the correct
+      // gate is pendingCount() === 0.
+      const pool = transporter as any;
+      const drainDeadline = Date.now() + 10000;
+      while (typeof pool.pendingCount === 'function' && pool.pendingCount() > 0 && Date.now() < drainDeadline) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
       transporter.close();
     },
   };

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { mailSendQueue, mailDlqQueue } from '../queue/mail.queue.js';
 import { runPeakMonitor } from './peak-monitor.js';
@@ -7,6 +7,35 @@ import { getMailpitCount, clearMailpit } from './mailpit-count.js';
 import { config } from '../config/env.js';
 
 const TMP = '/tmp/opencode';
+
+/**
+ * Spawn a child with proper error handling. On ENOENT (binary not found) or
+ * any spawn error, rejects immediately instead of hanging forever waiting for
+ * an `exit` event that will never fire. Streams child stdout/stderr to the
+ * parent console so progress is visible (otherwise the orchestrator runs
+ * silently for ~35s and looks stuck). Also accumulates output to a buffer
+ * flushed to a log file on exit.
+ */
+function spawnTracked(cmd: string, args: string[], env: NodeJS.ProcessEnv, label: string): Promise<{ child: ChildProcess; getLog: () => string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let buf = '';
+    // `error` fires BEFORE `exit` when the binary is missing or spawn fails.
+    // Without this, waitForExit hangs forever.
+    child.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') {
+        reject(new Error(`'${cmd}' not found on PATH (needed for ${label}). Install it and retry.`));
+      } else {
+        reject(new Error(`failed to spawn '${cmd}' for ${label}: ${err.message}`));
+      }
+    });
+    child.stdout?.on('data', (d) => { const s = d.toString(); buf += s; process.stdout.write(`[${label}] ${s}`); });
+    child.stderr?.on('data', (d) => { const s = d.toString(); buf += s; process.stderr.write(`[${label}] ${s}`); });
+    // `exit` may fire even on a successful spawn, so only resolve once.
+    child.once('spawn', () => resolve({ child, getLog: () => buf }));
+    // If spawn never emits (rare), the error handler above rejects first.
+  });
+}
 
 export interface BenchmarkOpts {
   rps: number;
@@ -76,21 +105,16 @@ export async function runBenchmark(opts: BenchmarkOpts): Promise<BenchmarkResult
   await resetState();
 
   // 1. Start the app (in-process worker, configured fail rate).
-  const app = spawn('node', ['dist/app.js'], {
-    env: {
-      ...process.env,
-      RUN_WORKER_IN_PROCESS: 'true',
-      SMTP_FAIL_RATE: String(opts.failRate),
-      INGESTION_MODE: 'async',
-      PORT: String(port),
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const appSpawn = await spawnTracked('node', ['dist/app.js'], {
+    ...process.env,
+    RUN_WORKER_IN_PROCESS: 'true',
+    SMTP_FAIL_RATE: String(opts.failRate),
+    INGESTION_MODE: 'async',
+    PORT: String(port),
+  }, 'app');
+  const app = appSpawn.child;
   const appLog = `${TMP}/benchmark-app.log`;
-  let logBuf = '';
-  app.stdout?.on('data', (d) => { logBuf += d; });
-  app.stderr?.on('data', (d) => { logBuf += d; });
-  app.on('exit', () => { try { writeFileSync(appLog, logBuf); } catch { /* ignore */ } });
+  app.on('exit', () => { try { writeFileSync(appLog, appSpawn.getLog()); } catch { /* ignore */ } });
 
   try {
     await waitForHealth(`${baseUrl}/health`, 15000);
@@ -104,23 +128,28 @@ export async function runBenchmark(opts: BenchmarkOpts): Promise<BenchmarkResult
       intervalMs: 200,
     });
 
-    // 3. Run k6 (benchmark scenario).
-    const k6 = spawn('k6', [
+    // 3. Run k6 (benchmark scenario). Pre-flight: k6 must be on PATH, else
+    // spawn would hang forever waiting for an exit event that never fires.
+    const k6Probe = spawnSync('k6', ['version'], { stdio: 'ignore' });
+    if (k6Probe.error && (k6Probe.error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new Error(
+        "k6 not found on PATH. Install k6 (https://k6.io/docs/getting-started/installation/) and retry.\n" +
+        "  Debian/Ubuntu:  sudo apt install k6   (after adding the k6 apt repo)\n" +
+        "  or download:   https://github.com/grafana/k6/releases"
+      );
+    }
+
+    const k6Spawn = await spawnTracked('k6', [
       'run',
       `--summary-export=${summaryPath}`,
       'k6/loadtest.js',
     ], {
-      env: {
-        ...process.env,
-        BASE_URL: baseUrl,
-        RATE: String(opts.rps),
-        DURATION: `${opts.durationSec}s`,
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let k6Out = '';
-    k6.stdout?.on('data', (d) => { k6Out += d; });
-    k6.stderr?.on('data', (d) => { k6Out += d; });
+      ...process.env,
+      BASE_URL: baseUrl,
+      RATE: String(opts.rps),
+      DURATION: `${opts.durationSec}s`,
+    }, 'k6');
+    const k6 = k6Spawn.child;
     await waitForExit(k6);
     const trafficEnd = Date.now();
 

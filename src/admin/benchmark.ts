@@ -174,14 +174,19 @@ export async function runBenchmark(opts: BenchmarkOpts): Promise<BenchmarkResult
     // within 15s".
     const trafficDeadline = trafficEnd + 15000;
     const drainBudget = Math.max(1000, trafficDeadline - Date.now());
+    process.stdout.write(`[drain] draining queues (budget ${Math.round(drainBudget)}ms, target ${k6Iterations})...\n`);
     await drainQueues(drainBudget);
+    process.stdout.write(`[drain] queues drained; polling Mailpit for full delivery...\n`);
 
     let delivered = await getMailpitCount();
+    process.stdout.write(`[drain] mailpit=${delivered}/${k6Iterations}\n`);
     while (Number.isFinite(k6Iterations) && delivered < k6Iterations && Date.now() < trafficDeadline) {
       await new Promise((r) => setTimeout(r, 200));
       delivered = await getMailpitCount();
+      process.stdout.write(`[drain] mailpit=${delivered}/${k6Iterations}\n`);
     }
     const drainMs = Date.now() - trafficEnd;
+    process.stdout.write(`[drain] done in ${drainMs}ms (delivered=${delivered})\n`);
 
     // pass = p95<50, peak<=MAX_QUEUE_DEPTH, full delivery of what k6 sent
     // (delivered == k6Iterations, 100%), the load was the intended 200*30

@@ -19,6 +19,10 @@ services:
     environment:
       MP_SMTP_AUTH_ACCEPT_ANY: "true"
       MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+      # Unlimited message retention — Mailpit's default --max is 500, which
+      # silently deletes old messages under load and makes the benchmark's
+      # 100%-delivery check (6000 msgs) impossible. 0 = unlimited.
+      MP_MAX_MESSAGES: "0"
 
   # Optional: Redis Insight for live queue observation during the benchmark.
   redisinsight:
